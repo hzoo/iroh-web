@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>iroh-web self-test</title>
+<body style="font: 16px/1.5 ui-monospace, monospace; padding: 16px">
+  <h1 id="status" style="font-size: 24px">running…</h1>
+  <pre id="log"></pre>
+  <script type="module">
+    // Two endpoints in one page talk through the real relay: one accepts, one dials.
+    import { Endpoint, dial, request, serveConnection, writeFrame, frames } from "../dist/index.js";
+
+    const ALPN = "iroh-web/self-test/1";
+    const log = (line) => (document.querySelector("#log").textContent += line + "\n");
+    const started = performance.now();
+    const step = (name) => log(`${Math.round(performance.now() - started)} ms  ${name}`);
+
+    async function run() {
+      const host = await Endpoint.create({ alpns: [ALPN] });
+      const guest = await Endpoint.create();
+      step("endpoints created");
+      const ticket = await host.ticket();
+      step("host online");
+
+      void (async () => {
+        for await (const connection of host.incoming()) {
+          void serveConnection(connection, async (body, attachment) => {
+            if (body.op === "echo") return { text: body.text, size: attachment?.length ?? 0, sum: attachment?.reduce((a, b) => a + b, 0) };
+            if (body.op === "count") {
+              let frameCount = 0;
+              for await (const _ of frames(await connection.acceptUni())) frameCount++;
+              return { frameCount };
+            }
+          });
+        }
+      })();
+
+      const connection = await dial(guest, ticket, ALPN);
+      step("guest connected");
+      if (connection.remoteId !== host.id) throw new Error("connected to the wrong endpoint");
+
+      const attachment = new Uint8Array(300_000).fill(3);
+      const echo = await request(connection, { op: "echo", text: "héllo" }, { attachment });
+      if (echo.text !== "héllo" || echo.size !== 300_000 || echo.sum !== 900_000) throw new Error("echo mismatch: " + JSON.stringify(echo));
+      step("request with 300 KB attachment echoed");
+
+      const counting = request(connection, { op: "count" });
+      const uni = await connection.openUni();
+      for (let i = 0; i < 50; i++) await writeFrame(uni, new Uint8Array(200));
+      await uni.finish();
+      const { frameCount } = await counting;
+      if (frameCount !== 50) throw new Error(`expected 50 frames on the uni stream, got ${frameCount}`);
+      step("50 frames on a one-way stream");
+
+      connection.close(42, "done");
+      const info = await connection.closed;
+      if (info.kind !== "local") throw new Error("unexpected close info " + JSON.stringify(info));
+      await Promise.all([host.close(), guest.close()]);
+      step("closed");
+    }
+
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("timed out after 60 s")), 60_000));
+    let result;
+    try {
+      await Promise.race([run(), timeout]);
+      result = { ok: true };
+    } catch (error) {
+      result = { ok: false, error: String(error?.message ?? error) };
+      log("FAILED: " + result.error);
+    }
+    document.querySelector("#status").textContent = result.ok ? "PASS" : "FAIL";
+    await fetch("/result", { method: "POST", body: JSON.stringify({ ...result, agent: navigator.userAgent, log: document.querySelector("#log").textContent }) });
+  </script>
+</body>

@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install wasm tools
+        run: |
+          # Must match the wasm-bindgen version in Cargo.toml.
+          cargo binstall -y --locked wasm-bindgen-cli@0.2.129
+          # Ubuntu's binaryen is too old for the Wasm features current Rust emits.
+          ARCHIVE="$RUNNER_TEMP/binaryen.tar.gz"
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz -o "$ARCHIVE"
+          echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $ARCHIVE" | sha256sum -c -
+          tar xzf "$ARCHIVE" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_125/bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - name: Unit tests
+        run: bun test ts
+      - name: Safari patch tests
+        run: CARGO_TARGET_DIR=target cargo test --manifest-path vendor/iroh-base/Cargo.toml --target x86_64-unknown-linux-gnu --lib relay_url
+      - name: Build
+        run: scripts/build.sh
+      - name: Typecheck
+        run: bunx tsc --noEmit
+      - name: Browser test over the real relay
+        run: |
+          bunx playwright install --with-deps chromium
+          bun e2e/run.ts
+      - name: Upload dist
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 1
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Release (when package.json has a new version)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/release.sh "https://github.com/${{ github.repository }}.git"
