@@ -1,0 +1,15 @@
+THIRD-PARTY NOTICES
+
+The prebuilt WebAssembly binary (`dist/wasm/iroh_web_bg.wasm`) statically links
+open-source Rust crates, notably:
+
+- iroh, iroh-base, iroh-relay, iroh-dns, iroh-tickets (MIT OR Apache-2.0)
+  Copyright (c) n0, Inc. — https://github.com/n0-computer/iroh
+- noq, noq-proto, noq-udp (MIT OR Apache-2.0)
+- ring (ISC / OpenSSL / BoringSSL)
+  Copyright (c) Brian Smith, Google Inc., OpenSSL Project — https://github.com/briansmith/ring
+- rustls, rustls-webpki, webpki-roots (Apache-2.0 OR ISC OR MIT)
+- tokio, futures, wasm-bindgen, js-sys, web-sys (MIT OR Apache-2.0)
+
+See `Cargo.lock` on the `main` branch for the exact list of linked crate
+versions and their upstream repositories.

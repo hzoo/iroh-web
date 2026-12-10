@@ -1,0 +1,25 @@
+{
+  "name": "iroh-web",
+  "version": "0.1.1",
+  "description": "Prebuilt Iroh Wasm transport for browsers.",
+  "license": "MIT OR Apache-2.0",
+  "repository": "https://github.com/hzoo/iroh-web",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/memory.d.ts",
+      "default": "./dist/memory.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD_PARTY_NOTICES"
+  ]
+}
