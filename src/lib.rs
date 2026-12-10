@@ -74,25 +74,26 @@ pub struct Endpoint {
 #[wasm_bindgen]
 impl Endpoint {
     pub async fn create(options: JsValue) -> Result<Endpoint> {
+        const DEFAULT_MAX_BIDI_STREAMS: u32 = 16;
+        const DEFAULT_MAX_UNI_STREAMS: u32 = 16;
+        const DEFAULT_STREAM_RECEIVE_WINDOW: u32 = 1024 * 1024;
+        const DEFAULT_RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
+
         let mut transport = QuicTransportConfig::builder();
-        if let Some(n) = opt_u32(&options, "maxBidiStreams")? {
-            transport = transport.max_concurrent_bidi_streams(n.into());
-        }
-        if let Some(n) = opt_u32(&options, "maxUniStreams")? {
-            transport = transport.max_concurrent_uni_streams(n.into());
-        }
+        let max_bidi = opt_u32(&options, "maxBidiStreams")?.unwrap_or(DEFAULT_MAX_BIDI_STREAMS);
+        transport = transport.max_concurrent_bidi_streams(max_bidi.into());
+        let max_uni = opt_u32(&options, "maxUniStreams")?.unwrap_or(DEFAULT_MAX_UNI_STREAMS);
+        transport = transport.max_concurrent_uni_streams(max_uni.into());
         if let Some(ms) = opt_u32(&options, "idleTimeoutMs")? {
             transport = transport.max_idle_timeout(Some(VarInt::from_u32(ms).into()));
         }
         if let Some(n) = opt_u32(&options, "sendWindow")? {
             transport = transport.send_window(n.into());
         }
-        if let Some(n) = opt_u32(&options, "streamReceiveWindow")? {
-            transport = transport.stream_receive_window(n.into());
-        }
-        if let Some(n) = opt_u32(&options, "receiveWindow")? {
-            transport = transport.receive_window(n.into());
-        }
+        let stream_rx = opt_u32(&options, "streamReceiveWindow")?.unwrap_or(DEFAULT_STREAM_RECEIVE_WINDOW);
+        transport = transport.stream_receive_window(stream_rx.into());
+        let conn_rx = opt_u32(&options, "receiveWindow")?.unwrap_or(DEFAULT_RECEIVE_WINDOW);
+        transport = transport.receive_window(conn_rx.into());
 
         let alpns: Vec<Vec<u8>> = opt_string_array(&options, "alpns")?
             .unwrap_or_default()
@@ -477,23 +478,19 @@ impl RecvStream {
             if first.len() == target {
                 return Ok(Some(Uint8Array::from(&first[..])));
             }
+            let out = Uint8Array::new_with_length(len);
             let mut filled = first.len();
-            let mut chunks = vec![first];
+            out.subarray(0, filled as u32).copy_from(&first);
+            drop(first);
             while filled < target {
                 match stream.read_chunk(target - filled).await.map_err(err)? {
                     Some(chunk) => {
+                        let start = filled as u32;
                         filled += chunk.len();
-                        chunks.push(chunk);
+                        out.subarray(start, filled as u32).copy_from(&chunk);
                     }
                     None => return Err(JsError::new("stream ended mid-read")),
                 }
-            }
-            let out = Uint8Array::new_with_length(len);
-            let mut offset = 0u32;
-            for chunk in chunks {
-                let end = offset + chunk.len() as u32;
-                out.subarray(offset, end).copy_from(&chunk);
-                offset = end;
             }
             Ok(Some(out))
         };

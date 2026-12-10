@@ -23,7 +23,9 @@ If a bundler or CSP prevents loading the `.wasm` relative to the module, pass a 
 import { Endpoint, dial, loadOrCreateKey, messages, request } from "iroh-web";
 
 const endpoint = await Endpoint.create({
-  secretKey: loadOrCreateKey(localStorage, "my-app-key"),
+  // Use sessionStorage per tab for accepting endpoints; sharing a localStorage key across tabs
+  // makes both tabs claim the same EndpointId on the relay and evicts the older tab.
+  secretKey: loadOrCreateKey(sessionStorage, "my-app-key"),
   alpns: ["my-app/chat/1"],
   // relays: ["https://relay.example.com"],
 });

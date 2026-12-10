@@ -415,3 +415,62 @@ test("pool evicts a synchronously closed connection before invoking work", async
   expect(second).not.toBe(first);
   connections.close();
 });
+
+test("pool does not retry a request whose full payload and FIN were already sent", async () => {
+  const [client, server] = memoryPair(ALPN);
+  let handled = 0;
+  void (async () => {
+    for await (const incoming of server.incoming()) {
+      const { recv } = await incoming.acceptBi();
+      await readFrame(recv);
+      handled++;
+      // Peer received the request, then dropped the connection before replying.
+      incoming.close(1, "crashed after running");
+    }
+  })();
+
+  const connections = pool(client);
+  // Warm the pooled connection first so `reused === true`.
+  const warmConn = await connections.use(server.id, ALPN, (c) => c);
+  expect(warmConn.isClosed).toBe(false);
+
+  await expect(
+    connections.use(server.id, ALPN, (connection) => request(connection, { op: "charge" })),
+  ).rejects.toThrow();
+  expect(handled).toBe(1);
+  connections.close();
+});
+
+test("serveConnection bounds concurrent in-flight handlers to maxConcurrent", async () => {
+  const { out, in: incoming } = await connected();
+  let active = 0;
+  let peak = 0;
+  const gates: Array<() => void> = [];
+  void serveConnection(
+    incoming,
+    async (body) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      active--;
+      return { id: body.id };
+    },
+    { maxConcurrent: 2 },
+  );
+
+  const pending = [0, 1, 2, 3].map((id) => request<{ id: number }>(out, { id }));
+  // Wait for the first two handlers to enter.
+  for (let i = 0; i < 20 && gates.length < 2; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  expect(active).toBe(2);
+  expect(peak).toBe(2);
+
+  while (gates.length > 0 || active > 0) {
+    gates.shift()?.();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const replies = await Promise.all(pending);
+  expect(replies.map((r) => r.id)).toEqual([0, 1, 2, 3]);
+  expect(peak).toBe(2);
+});

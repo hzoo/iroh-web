@@ -1,6 +1,24 @@
 import type { BiStream, Connection, Endpoint, RecvStream, SendStream } from "./types.js";
 
 const MAX_BACKOFF_MS = 30_000;
+const SENT_REQUEST = Symbol("iroh-web.requestSent");
+
+function markRequestSent(error: unknown): unknown {
+  if (typeof error === "object" && error !== null) {
+    (error as Record<PropertyKey, unknown>)[SENT_REQUEST] = true;
+    return error;
+  }
+  const wrapped = new Error(String(error));
+  (wrapped as unknown as Record<PropertyKey, unknown>)[SENT_REQUEST] = true;
+  return wrapped;
+}
+
+function isSentRequestError(error: unknown): boolean {
+  return (
+    (error instanceof RequestTimeoutError && error.sent) ||
+    (typeof error === "object" && error !== null && (error as Record<PropertyKey, unknown>)[SENT_REQUEST] === true)
+  );
+}
 
 function assertU32(value: number, name: string, min = 0): number {
   if (!Number.isInteger(value) || value < min || value > 0xffff_ffff) {
@@ -11,7 +29,11 @@ function assertU32(value: number, name: string, min = 0): number {
 
 type KeyStorage = Pick<Storage, "getItem" | "setItem">;
 
-/** Loads or generates a 32-byte hex-encoded secret key under `name`. */
+/**
+ * Loads or generates a 32-byte hex-encoded secret key under `name`.
+ * Use `sessionStorage` for accepting endpoints so multiple tabs do not share one `EndpointId`
+ * (two tabs with the same key contend on the relay and the older tab stops receiving).
+ */
 export function loadOrCreateKey(storage: KeyStorage, name: string): Uint8Array {
   const saved = storage.getItem(name);
   if (saved && /^[0-9a-f]{64}$/i.test(saved)) {
@@ -207,7 +229,7 @@ export function pool(endpoint: Endpoint, { idleMs = 60_000 }: { idleMs?: number 
             !reused ||
             retried ||
             options?.signal?.aborted ||
-            (error instanceof RequestTimeoutError && error.sent) ||
+            isSentRequestError(error) ||
             !(await isEntryClosed(current, connection))
           ) {
             throw error;
@@ -384,7 +406,7 @@ export async function request<Reply = unknown>(
     }
     if (timedOut) throw new RequestTimeoutError(sent, timeoutMs);
     if (signal?.aborted) throw signal.reason;
-    throw error;
+    throw sent ? markRequestSent(error) : error;
   } finally {
     clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
@@ -396,23 +418,32 @@ export type Handler = (body: any, attachment: Uint8Array | undefined, connection
 export interface ServeOptions {
   maxBodyLength?: number;
   maxAttachmentLength?: number;
+  /** Maximum concurrent in-flight request handlers per connection (default 16). */
+  maxConcurrent?: number;
   onError?: (error: unknown) => void;
 }
 
 export async function serveConnection(
   connection: Connection,
   handler: Handler,
-  { maxBodyLength = MAX_FRAME, maxAttachmentLength = MAX_FRAME, onError }: ServeOptions = {},
+  { maxBodyLength = MAX_FRAME, maxAttachmentLength = MAX_FRAME, maxConcurrent = 16, onError }: ServeOptions = {},
 ): Promise<void> {
   assertU32(maxBodyLength, "maxBodyLength");
   assertU32(maxAttachmentLength, "maxAttachmentLength");
+  assertU32(maxConcurrent, "maxConcurrent", 1);
+  let inFlight = 0;
+  let resumeAccept: (() => void) | undefined;
   for (;;) {
+    if (inFlight >= maxConcurrent) {
+      await new Promise<void>((resolve) => (resumeAccept = resolve));
+    }
     let stream: BiStream;
     try {
       stream = await connection.acceptBi();
     } catch {
       return;
     }
+    inFlight++;
     void (async ({ send, recv }) => {
       try {
         const body = await readFrame(recv, maxBodyLength);
@@ -429,6 +460,13 @@ export async function serveConnection(
         send.reset(1);
         recv.stop(1);
         onError?.(error);
+      } finally {
+        inFlight--;
+        if (resumeAccept && inFlight < maxConcurrent) {
+          const wake = resumeAccept;
+          resumeAccept = undefined;
+          wake();
+        }
       }
     })(stream);
   }
